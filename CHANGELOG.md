@@ -67,6 +67,10 @@ All notable user-facing changes are documented here.
 
 ### Fixes
 
+- Camera Backup no longer shows "Invalid JSON string" and stops uploading after Windows
+  ends a background check mid-save. Backup state is now saved atomically, and an
+  unreadable state file is discarded (noted in Backup diagnostics) instead of blocking
+  the page and scheduled backups.
 - Scheduled Camera Backup now treats Windows' `0x800700B7` lock-file result as normal
   lock contention instead of failing before it can process the queue.
 - Queue removal now persists the primary scheduled queue separately, so stale retry or
