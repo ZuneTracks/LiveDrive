@@ -6,6 +6,21 @@ All notable user-facing changes are documented here.
 
 ### Improvements
 
+- Tapping a file in Files now opens a preview page instead of going straight to the
+  "Look for an app" prompt. Photos open in a swipeable viewer for every photo in the
+  folder; videos and music stream in place; PDFs render page by page with zoom; and text
+  files display directly. Other files show their OneDrive thumbnail and details with
+  Open, Open with…, Save to phone, Open in browser, Copy view link, and File info.
+- Open now checks for a registered app first. When none is installed, LiveDrive offers
+  Open in browser, Save to phone, Choose an app…, or a Store search for that file type.
+- Downloads, saves, and uploads in Files and the photo viewer show percentage progress
+  with a Cancel button.
+- Opened files keep their real OneDrive file names and are kept as offline copies (up to
+  250 MB, newest first) so reopening an unchanged file is instant; the copies are
+  cleared when signing in or out.
+- The Files list shows thumbnails for photos, videos, and documents, and type-specific
+  icons for other files. Returning from a file keeps the current folder and position.
+- The hardware Back button now returns from the file preview and photo viewer.
 - Scheduled Camera Roll backup now hands photos and videos under 60 MB to Windows
   Background Transfer, OneDrive-style, with up to five uploads continuing after
   LiveDrive's background check ends. Larger videos keep using LiveDrive's resumable

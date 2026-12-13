@@ -17,6 +17,7 @@ namespace LiveDrive.Services
             CameraBackupState = new CameraBackupStateStore();
             CameraBackup = new CameraBackupService(Graph, CameraUploadHistory, CameraBackupState);
             CameraBackupScheduler = new CameraBackupScheduler(CameraBackupState);
+            OpenedFiles = new OpenedFileCache();
         }
 
         public ITokenStore TokenStore { get; }
@@ -32,5 +33,6 @@ namespace LiveDrive.Services
         public CameraBackupStateStore CameraBackupState { get; }
         public CameraBackupService CameraBackup { get; }
         public CameraBackupScheduler CameraBackupScheduler { get; }
+        public OpenedFileCache OpenedFiles { get; }
     }
 }

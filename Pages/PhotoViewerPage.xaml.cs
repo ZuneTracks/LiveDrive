@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using LiveDrive.Helpers;
 using LiveDrive.Models;
 using LiveDrive.Services;
-using Windows.Storage;
-using Windows.Storage.Pickers;
+using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Media.Imaging;
@@ -19,6 +18,7 @@ namespace LiveDrive.Pages
         private readonly AppServices _services;
         private IReadOnlyList<DriveItem> _items = new List<DriveItem>();
         private int _loadVersion;
+        private CancellationTokenSource _loadCancellation;
 
         public PhotoViewerPage()
         {
@@ -28,21 +28,45 @@ namespace LiveDrive.Pages
 
         protected override async void OnNavigatedTo(NavigationEventArgs e)
         {
+            base.OnNavigatedTo(e);
             var request = e.Parameter as PhotoViewerRequest;
             if (request == null || request.Items == null || request.Items.Count == 0)
             {
-                if (Frame.CanGoBack)
-                {
-                    Frame.GoBack();
-                }
+                GoBack();
                 return;
             }
 
+            SystemNavigationManager.GetForCurrentView().BackRequested += OnBackRequested;
             _items = request.Items;
             PhotoFlipView.ItemsSource = _items;
             PhotoFlipView.SelectedIndex = Math.Max(0, Math.Min(request.SelectedIndex, _items.Count - 1));
             await LoadSelectedPhotoAsync();
-            base.OnNavigatedTo(e);
+        }
+
+        protected override void OnNavigatedFrom(NavigationEventArgs e)
+        {
+            base.OnNavigatedFrom(e);
+            SystemNavigationManager.GetForCurrentView().BackRequested -= OnBackRequested;
+            _loadVersion++;
+            _loadCancellation?.Cancel();
+            Transfer.Cancel();
+        }
+
+        private void OnBackRequested(object sender, BackRequestedEventArgs e)
+        {
+            if (!e.Handled && Frame.CanGoBack)
+            {
+                e.Handled = true;
+                GoBack();
+            }
+        }
+
+        private void GoBack()
+        {
+            if (Frame.CanGoBack)
+            {
+                Frame.GoBack();
+            }
         }
 
         private async void PhotoFlipView_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -59,13 +83,17 @@ namespace LiveDrive.Pages
             }
 
             var loadVersion = ++_loadVersion;
+            _loadCancellation?.Cancel();
+            var cancellation = new CancellationTokenSource();
+            _loadCancellation = cancellation;
             LoadingPanel.Visibility = Visibility.Visible;
+            PhotoImage.Source = null;
             PhotoNameText.Text = item.Name;
             UpdateNavigationState();
             try
             {
-                var file = await CreateTemporaryPhotoFileAsync(item.Name);
-                await _services.Graph.DownloadToAsync(item, file);
+                // Photos are kept as offline copies, so swiping back to one opens instantly.
+                var file = await _services.OpenedFiles.GetFileAsync(item, _services.Graph, null, cancellation.Token);
                 if (loadVersion != _loadVersion)
                 {
                     return;
@@ -80,6 +108,9 @@ namespace LiveDrive.Pages
                         PhotoImage.Source = image;
                     }
                 }
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception exception)
             {
@@ -109,34 +140,51 @@ namespace LiveDrive.Pages
 
         private void BackButton_Click(object sender, RoutedEventArgs e)
         {
-            if (Frame.CanGoBack)
-            {
-                Frame.GoBack();
-            }
+            GoBack();
         }
 
         private async void SaveAsButton_Click(object sender, RoutedEventArgs e)
         {
             var item = PhotoFlipView.SelectedItem as DriveItem;
-            if (item == null)
+            if (item != null)
             {
-                return;
+                await FileActions.SaveToPhoneAsync(_services, item, Transfer);
             }
+        }
 
-            try
+        private async void OpenWithButton_Click(object sender, RoutedEventArgs e)
+        {
+            var item = PhotoFlipView.SelectedItem as DriveItem;
+            if (item != null)
             {
-                var picker = new FileSavePicker { SuggestedFileName = item.Name };
-                picker.FileTypeChoices.Add("Photo", new[] { GetPhotoExtension(item.Name) });
-                var destination = await picker.PickSaveFileAsync();
-                if (destination != null)
-                {
-                    await _services.Graph.DownloadToAsync(item, destination);
-                    await PageFeedback.ShowInfoAsync("Saved to " + destination.Name + ".");
-                }
+                await FileActions.OpenAsync(_services, item, Transfer, true);
             }
-            catch (Exception exception)
+        }
+
+        private async void OpenInBrowserButton_Click(object sender, RoutedEventArgs e)
+        {
+            var item = PhotoFlipView.SelectedItem as DriveItem;
+            if (item != null)
             {
-                await PageFeedback.ShowErrorAsync(exception);
+                await FileActions.OpenInBrowserAsync(_services.Graph, item);
+            }
+        }
+
+        private async void CopyLinkButton_Click(object sender, RoutedEventArgs e)
+        {
+            var item = PhotoFlipView.SelectedItem as DriveItem;
+            if (item != null)
+            {
+                await FileActions.CopyShareLinkAsync(_services.Graph, item);
+            }
+        }
+
+        private async void FileInfoButton_Click(object sender, RoutedEventArgs e)
+        {
+            var item = PhotoFlipView.SelectedItem as DriveItem;
+            if (item != null)
+            {
+                await FileInfoDialog.ShowAsync(item);
             }
         }
 
@@ -145,19 +193,6 @@ namespace LiveDrive.Pages
             PreviousButton.IsEnabled = PhotoFlipView.SelectedIndex > 0;
             NextButton.IsEnabled = PhotoFlipView.SelectedIndex >= 0 &&
                 PhotoFlipView.SelectedIndex < _items.Count - 1;
-        }
-
-        private static async Task<StorageFile> CreateTemporaryPhotoFileAsync(string originalName)
-        {
-            return await ApplicationData.Current.TemporaryFolder.CreateFileAsync(
-                Guid.NewGuid().ToString("N") + GetPhotoExtension(originalName),
-                CreationCollisionOption.FailIfExists);
-        }
-
-        private static string GetPhotoExtension(string name)
-        {
-            var index = name == null ? -1 : name.LastIndexOf('.');
-            return index >= 0 && name.Length - index <= 12 ? name.Substring(index) : ".jpg";
         }
     }
 }

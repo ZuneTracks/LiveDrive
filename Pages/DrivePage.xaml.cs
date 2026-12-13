@@ -8,10 +8,10 @@ using LiveDrive.Models;
 using LiveDrive.Services;
 using Windows.Storage;
 using Windows.Storage.Pickers;
-using Windows.System;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Input;
+using Windows.UI.Xaml.Navigation;
 
 namespace LiveDrive.Pages
 {
@@ -24,16 +24,33 @@ namespace LiveDrive.Pages
         private string _currentFolderName = "My drive";
         private string _driveSort;
         private bool _isSelecting;
+        private bool _hasLoaded;
         private readonly Stack<FolderLocation> _history = new Stack<FolderLocation>();
 
         public DrivePage()
         {
             InitializeComponent();
+            NavigationCacheMode = NavigationCacheMode.Required;
             _services = ((App)Application.Current).Services;
             ItemsList.ItemsSource = _items;
             ApplyDriveSort(ApplicationData.Current.LocalSettings.Values[DriveSortSettingName] as string);
             UpdateCommandState();
-            Loaded += async (sender, args) => await LoadFolderAsync();
+        }
+
+        protected override async void OnNavigatedTo(NavigationEventArgs e)
+        {
+            base.OnNavigatedTo(e);
+            // Coming back from a file keeps the folder and scroll position; a fresh visit starts at the root.
+            if (e.NavigationMode == NavigationMode.Back && _hasLoaded)
+            {
+                UpdateCommandState();
+                return;
+            }
+
+            _history.Clear();
+            _currentFolderId = null;
+            _currentFolderName = "My drive";
+            await LoadFolderAsync();
         }
 
         private async Task LoadFolderAsync()
@@ -42,13 +59,18 @@ namespace LiveDrive.Pages
             EmptyPanel.Visibility = Visibility.Collapsed;
             try
             {
-                var items = await _services.Graph.GetChildrenAsync(_currentFolderId);
+                var items = await _services.Graph.GetChildrenAsync(_currentFolderId, true);
                 ClearDriveSelection();
                 _items.Clear();
                 foreach (var item in SortDriveItems(items))
                 {
+                    if (item.IsFolder)
+                    {
+                        item.ThumbnailUrl = null;
+                    }
                     _items.Add(item);
                 }
+                _hasLoaded = true;
                 UpdateBreadcrumb();
                 UpdateCommandState();
                 EmptyPanel.Visibility = _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -150,7 +172,19 @@ namespace LiveDrive.Pages
                 return;
             }
 
-            await DownloadAndOpenAsync(item);
+            if (FileTypes.IsViewerImage(item))
+            {
+                // Swipe through every picture in this folder, starting with the one tapped.
+                var photos = _items.Where(FileTypes.IsViewerImage).ToList();
+                Frame.Navigate(typeof(PhotoViewerPage), new PhotoViewerRequest
+                {
+                    Items = photos,
+                    SelectedIndex = Math.Max(0, photos.IndexOf(item))
+                });
+                return;
+            }
+
+            Frame.Navigate(typeof(FilePreviewPage), item);
         }
 
         private void DriveItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -164,13 +198,24 @@ namespace LiveDrive.Pages
             }
 
             var menu = new MenuFlyout();
-            var view = new MenuFlyoutItem { Text = item.IsFolder ? "Open folder" : "View" };
-            view.Click += async (menuSender, menuArgs) => await ViewItemAsync(item);
-            var fileInfo = new MenuFlyoutItem { Text = "File info" };
-            fileInfo.Click += async (menuSender, menuArgs) => await FileInfoDialog.ShowAsync(item);
-            menu.Items.Add(view);
-            menu.Items.Add(fileInfo);
+            AddMenuItem(menu, item.IsFolder ? "Open folder" : "View", () => ViewItemAsync(item));
+            if (!item.IsFolder)
+            {
+                AddMenuItem(menu, "Open", () => FileActions.OpenAsync(_services, item, Transfer, false));
+                AddMenuItem(menu, "Open with…", () => FileActions.OpenAsync(_services, item, Transfer, true));
+                AddMenuItem(menu, "Save to phone", () => FileActions.SaveToPhoneAsync(_services, item, Transfer));
+                AddMenuItem(menu, "Copy view link", () => FileActions.CopyShareLinkAsync(_services.Graph, item));
+            }
+            AddMenuItem(menu, "Open in browser", () => FileActions.OpenInBrowserAsync(_services.Graph, item));
+            AddMenuItem(menu, "File info", () => FileInfoDialog.ShowAsync(item).AsTask());
             menu.ShowAt(row);
+        }
+
+        private static void AddMenuItem(MenuFlyout menu, string text, Func<Task> action)
+        {
+            var menuItem = new MenuFlyoutItem { Text = text };
+            menuItem.Click += async (sender, args) => await action();
+            menu.Items.Add(menuItem);
         }
 
         private async void SaveAsButton_Click(object sender, RoutedEventArgs e)
@@ -178,7 +223,7 @@ namespace LiveDrive.Pages
             var item = GetSelectedItems().SingleOrDefault();
             if (item != null)
             {
-                await SaveAsAsync(item);
+                await FileActions.SaveToPhoneAsync(_services, item, Transfer);
             }
         }
 
@@ -196,7 +241,7 @@ namespace LiveDrive.Pages
             var item = GetSelectedItems().SingleOrDefault();
             if (item != null)
             {
-                await CreateShareLinkAsync(item);
+                await FileActions.CopyShareLinkAsync(_services.Graph, item);
             }
         }
 
@@ -337,134 +382,28 @@ namespace LiveDrive.Pages
                     return;
                 }
 
-                UploadProgress.Value = 0;
-                UploadProgressText.Text = "Uploading " + file.Name + "…";
-                UploadProgressPanel.Visibility = Visibility.Visible;
-                var progress = new DelegateProgress<double>(value => UploadProgress.Value = value);
                 var destinationId = _currentFolderId;
                 if (string.IsNullOrEmpty(destinationId))
                 {
                     destinationId = (await _services.Graph.GetRootFolderAsync()).Id;
                 }
-                await _services.Graph.UploadAsync(destinationId, file, progress);
-                UploadProgress.Value = 1;
+                await Transfer.RunAsync("Uploading " + file.Name + "…",
+                    (progress, token) => _services.Graph.UploadAsync(destinationId, file, progress, cancellationToken: token));
                 await LoadFolderAsync();
                 await PageFeedback.ShowInfoAsync("Uploaded to " + _currentFolderName + ".");
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception exception)
             {
                 await PageFeedback.ShowErrorAsync(exception);
-            }
-            finally
-            {
-                UploadProgressPanel.Visibility = Visibility.Collapsed;
             }
         }
 
         private async Task<DriveItem> PickDestinationFolderAsync(string title, string instructions, string primaryButtonText)
         {
             return await OneDriveFolderPicker.PickAsync(_services.Graph, title, instructions, primaryButtonText);
-        }
-
-        private async Task SaveAsAsync(DriveItem item)
-        {
-            if (item.IsFolder)
-            {
-                return;
-            }
-            try
-            {
-                var picker = new FileSavePicker { SuggestedFileName = item.Name };
-                picker.FileTypeChoices.Add("File", new[] { GetExtension(item.Name) });
-                var destination = await picker.PickSaveFileAsync();
-                if (destination != null)
-                {
-                    await _services.Graph.DownloadToAsync(item, destination);
-                    await PageFeedback.ShowInfoAsync("Saved to " + destination.Name + ".");
-                }
-            }
-            catch (Exception exception)
-            {
-                await PageFeedback.ShowErrorAsync(exception);
-            }
-        }
-
-        private async Task DownloadAndOpenAsync(DriveItem item)
-        {
-            try
-            {
-                var file = await CreateTemporaryDownloadFileAsync(item.Name);
-                await _services.Graph.DownloadToAsync(item, file);
-                if (!await Launcher.LaunchFileAsync(file))
-                {
-                    await PageFeedback.ShowInfoAsync("No app on this device can open this file. Use the action menu to save it.");
-                }
-            }
-            catch (Exception exception)
-            {
-                await PageFeedback.ShowErrorAsync(exception);
-            }
-        }
-
-        private async Task CreateShareLinkAsync(DriveItem item)
-        {
-            try
-            {
-                var link = await _services.Graph.CreateShareLinkAsync(item);
-                if (string.IsNullOrEmpty(link))
-                {
-                    await PageFeedback.ShowInfoAsync("Microsoft Graph did not return a link.");
-                    return;
-                }
-                var copied = false;
-                try
-                {
-                    var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-                    package.SetText(link);
-                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-                    copied = true;
-                }
-                catch (Exception)
-                {
-                    // Clipboard access may be unavailable on an older phone shell.
-                }
-                await PageFeedback.ShowInfoAsync(copied ? "View link copied to the clipboard." : link);
-            }
-            catch (Exception exception)
-            {
-                await PageFeedback.ShowErrorAsync(exception);
-            }
-        }
-
-        private static async Task<StorageFile> CreateTemporaryDownloadFileAsync(string originalName)
-        {
-            return await ApplicationData.Current.TemporaryFolder.CreateFileAsync(
-                Guid.NewGuid().ToString("N") + GetSafeExtension(originalName),
-                CreationCollisionOption.FailIfExists);
-        }
-
-        private static string GetExtension(string name)
-        {
-            var extension = name.LastIndexOf('.');
-            return extension >= 0 ? name.Substring(extension) : ".dat";
-        }
-
-        private static string GetSafeExtension(string name)
-        {
-            var extension = GetExtension(name);
-            if (extension.Length > 12)
-            {
-                return ".dat";
-            }
-
-            for (var index = 1; index < extension.Length; index++)
-            {
-                if (!char.IsLetterOrDigit(extension[index]))
-                {
-                    return ".dat";
-                }
-            }
-            return extension.Length > 1 ? extension : ".dat";
         }
 
         private List<DriveItem> GetSelectedItems()

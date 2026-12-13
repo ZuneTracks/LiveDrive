@@ -1,7 +1,8 @@
 <Page
     x:Class="LiveDrive.Pages.PhotoViewerPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:LiveDrive.Helpers">
     <Grid Background="Black">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -12,7 +13,13 @@
             <AppBarButton x:Name="PreviousButton" Icon="Back" Label="Previous" Click="PreviousButton_Click"/>
             <AppBarButton x:Name="NextButton" Icon="Forward" Label="Next" Click="NextButton_Click"/>
             <AppBarSeparator/>
-            <AppBarButton x:Name="SaveAsButton" Label="Save as" Click="SaveAsButton_Click"/>
+            <AppBarButton x:Name="SaveAsButton" Icon="Save" Label="Save to phone" Click="SaveAsButton_Click"/>
+            <CommandBar.SecondaryCommands>
+                <AppBarButton Label="Open with…" Click="OpenWithButton_Click"/>
+                <AppBarButton Label="Open in browser" Click="OpenInBrowserButton_Click"/>
+                <AppBarButton Label="Copy view link" Click="CopyLinkButton_Click"/>
+                <AppBarButton Label="File info" Click="FileInfoButton_Click"/>
+            </CommandBar.SecondaryCommands>
         </CommandBar>
         <Grid Grid.Row="1">
             <Image x:Name="PhotoImage" Stretch="Uniform"/>
@@ -30,6 +37,7 @@
                 <ProgressRing IsActive="True" Width="32" Height="32"/>
                 <TextBlock Text="Loading photo…" Foreground="White" HorizontalAlignment="Center" Margin="0,8,0,0"/>
             </StackPanel>
+            <helpers:TransferProgressPanel x:Name="Transfer" VerticalAlignment="Top" Margin="0,8,0,0"/>
         </Grid>
     </Grid>
 </Page>

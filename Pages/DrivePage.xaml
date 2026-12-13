@@ -5,7 +5,7 @@
     xmlns:models="using:LiveDrive.Models"
     xmlns:helpers="using:LiveDrive.Helpers">
     <Page.Resources>
-        <helpers:BooleanToSymbolConverter x:Key="BooleanToSymbolConverter"/>
+        <helpers:FileGlyphConverter x:Key="FileGlyphConverter"/>
     </Page.Resources>
     <Grid Padding="16">
         <Grid.RowDefinitions>
@@ -56,8 +56,12 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <SymbolIcon Symbol="{x:Bind IsFolder, Converter={StaticResource BooleanToSymbolConverter}}"/>
-                            <StackPanel Grid.Column="1" Margin="12,0">
+                            <Grid Width="40" Height="40" VerticalAlignment="Center">
+                                <FontIcon FontFamily="Segoe MDL2 Assets" FontSize="24"
+                                          Glyph="{Binding Converter={StaticResource FileGlyphConverter}}"/>
+                                <Image Stretch="UniformToFill" helpers:ThumbnailImage.Uri="{x:Bind ThumbnailUrl, Mode=OneWay}"/>
+                            </Grid>
+                            <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind Name}" FontSize="16" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{x:Bind Detail}" Style="{StaticResource LiveDriveMutedTextStyle}" Margin="0,3,0,0"/>
                             </StackPanel>
@@ -66,11 +70,7 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
-            <StackPanel x:Name="UploadProgressPanel" VerticalAlignment="Top" Background="{ThemeResource CalloutBackgroundBrush}"
-                        Padding="12" Margin="0,8,0,0" Visibility="Collapsed">
-                <TextBlock x:Name="UploadProgressText" Text="Uploading file…" Margin="0,0,0,6"/>
-                <ProgressBar x:Name="UploadProgress" Minimum="0" Maximum="1" Value="0"/>
-            </StackPanel>
+            <helpers:TransferProgressPanel x:Name="Transfer" VerticalAlignment="Top" Margin="0,8,0,0"/>
             <StackPanel x:Name="LoadingPanel" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed">
                 <ProgressRing IsActive="True" Width="28" Height="28"/>
                 <TextBlock Text="Loading your drive…" Style="{StaticResource LiveDriveStateDescriptionStyle}"/>
