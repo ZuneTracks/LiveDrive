@@ -45,6 +45,11 @@ namespace LiveDrive.Services
         private const string ToastDiagnosticSettingName = "CameraBackupToastDiagnostic";
         private const string AllowCellularSettingName = "CameraBackupAllowCellular";
         private const string TransferRecordsFileName = "camera-backup-transfers.json";
+        private const string StateFilePrefix = "camera-backup-";
+        private const string TemporaryFileSuffix = ".tmp";
+        private const int MaximumReplaceAttempts = 3;
+        private const int ReplaceRetryDelayMilliseconds = 100;
+        private static readonly TimeSpan StaleTemporaryFileAge = TimeSpan.FromMinutes(10);
         private const int FileAlreadyExistsHResult = unchecked((int)0x800700B7);
         private const int MaximumUploadedPaths = 1000;
         private const int MaximumPendingPaths = 100;
@@ -96,11 +101,16 @@ namespace LiveDrive.Services
 
         public async Task<IReadOnlyList<CameraTransferRecord>> LoadTransferRecordsAsync()
         {
+            var text = await ReadStateFileAsync(TransferRecordsFileName);
+            if (text == null)
+            {
+                return new List<CameraTransferRecord>();
+            }
+
             try
             {
-                var file = await ApplicationData.Current.LocalFolder.GetFileAsync(TransferRecordsFileName);
                 var records = new List<CameraTransferRecord>();
-                foreach (var value in JsonArray.Parse(await FileIO.ReadTextAsync(file)))
+                foreach (var value in JsonArray.Parse(text))
                 {
                     var json = value.GetObject();
                     Guid transferId;
@@ -123,8 +133,9 @@ namespace LiveDrive.Services
                 }
                 return records;
             }
-            catch (FileNotFoundException)
+            catch (Exception exception)
             {
+                await DiscardCorruptStateFileAsync(TransferRecordsFileName, exception);
                 return new List<CameraTransferRecord>();
             }
         }
@@ -141,9 +152,7 @@ namespace LiveDrive.Services
                 json.SetNamedValue("startedUtc", JsonValue.CreateStringValue(record.StartedUtc.ToString("o")));
                 values.Add(json);
             }
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                TransferRecordsFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, values.Stringify());
+            await WriteStateFileAsync(TransferRecordsFileName, values.Stringify());
         }
 
         public bool EnsureScheduledBackupEnrollment(DateTimeOffset timestamp)
@@ -188,9 +197,7 @@ namespace LiveDrive.Services
             {
                 values.Add(JsonValue.CreateStringValue(uploadedPath));
             }
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                UploadedPathsFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, values.Stringify());
+            await WriteStateFileAsync(UploadedPathsFileName, values.Stringify());
             ApplicationData.Current.LocalSettings.Values.Remove(UploadedPathsSettingName);
         }
 
@@ -211,18 +218,21 @@ namespace LiveDrive.Services
             {
                 values.Add(JsonValue.CreateStringValue(path));
             }
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                PendingPathsFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, values.Stringify());
+            await WriteStateFileAsync(PendingPathsFileName, values.Stringify());
         }
 
         public async Task<IReadOnlyList<CameraBackupRetryState>> LoadPendingRetryStatesAsync()
         {
+            var text = await ReadStateFileAsync(PendingRetryStatesFileName);
+            if (text == null)
+            {
+                return new List<CameraBackupRetryState>();
+            }
+
             try
             {
-                var file = await ApplicationData.Current.LocalFolder.GetFileAsync(PendingRetryStatesFileName);
                 var states = new List<CameraBackupRetryState>();
-                foreach (var value in JsonArray.Parse(await FileIO.ReadTextAsync(file)))
+                foreach (var value in JsonArray.Parse(text))
                 {
                     var json = value.GetObject();
                     var filePath = json.GetNamedString("filePath", string.Empty);
@@ -243,8 +253,9 @@ namespace LiveDrive.Services
                 }
                 return states;
             }
-            catch (FileNotFoundException)
+            catch (Exception exception)
             {
+                await DiscardCorruptStateFileAsync(PendingRetryStatesFileName, exception);
                 return new List<CameraBackupRetryState>();
             }
         }
@@ -266,9 +277,7 @@ namespace LiveDrive.Services
                 json.SetNamedValue("nextRetryUtc", JsonValue.CreateStringValue(state.NextRetryUtc.ToString("o")));
                 values.Add(json);
             }
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                PendingRetryStatesFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, values.Stringify());
+            await WriteStateFileAsync(PendingRetryStatesFileName, values.Stringify());
         }
 
         public async Task ClearPendingRetryStatesAsync()
@@ -366,6 +375,13 @@ namespace LiveDrive.Services
         {
             try
             {
+                await DeleteTemporaryStateFilesAsync(StaleTemporaryFileAge);
+            }
+            catch (Exception)
+            {
+            }
+            try
+            {
                 await (await ApplicationData.Current.LocalFolder.GetFileAsync(BackgroundRunLockFileName)).DeleteAsync();
             }
             catch (FileNotFoundException)
@@ -375,10 +391,15 @@ namespace LiveDrive.Services
 
         public async Task<CameraUploadSessionState> LoadUploadSessionAsync()
         {
+            var text = await ReadStateFileAsync(UploadSessionFileName);
+            if (text == null)
+            {
+                return null;
+            }
+
             try
             {
-                var file = await ApplicationData.Current.LocalFolder.GetFileAsync(UploadSessionFileName);
-                var json = JsonObject.Parse(await FileIO.ReadTextAsync(file));
+                var json = JsonObject.Parse(text);
                 return new CameraUploadSessionState
                 {
                     FilePath = json.GetNamedString("filePath", string.Empty),
@@ -389,8 +410,9 @@ namespace LiveDrive.Services
                     NextOffset = (long)json.GetNamedNumber("nextOffset", 0)
                 };
             }
-            catch (FileNotFoundException)
+            catch (Exception exception)
             {
+                await DiscardCorruptStateFileAsync(UploadSessionFileName, exception);
                 return null;
             }
         }
@@ -404,9 +426,7 @@ namespace LiveDrive.Services
             json.SetNamedValue("fileModifiedUtc", JsonValue.CreateStringValue(session.FileModifiedUtc ?? string.Empty));
             json.SetNamedValue("uploadUrl", JsonValue.CreateStringValue(session.UploadUrl ?? string.Empty));
             json.SetNamedValue("nextOffset", JsonValue.CreateNumberValue(session.NextOffset));
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                UploadSessionFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteTextAsync(file, json.Stringify());
+            await WriteStateFileAsync(UploadSessionFileName, json.Stringify());
         }
 
         public async Task ClearUploadSessionAsync()
@@ -447,9 +467,7 @@ namespace LiveDrive.Services
                 entries.RemoveRange(0, entries.Count - MaximumDiagnosticEntries);
             }
 
-            var file = await ApplicationData.Current.LocalFolder.CreateFileAsync(
-                DiagnosticLogFileName, CreationCollisionOption.ReplaceExisting);
-            await FileIO.WriteLinesAsync(file, entries);
+            await WriteStateFileAsync(DiagnosticLogFileName, string.Join("\r\n", entries));
         }
 
         public async Task ClearDiagnosticsAsync()
@@ -597,6 +615,7 @@ namespace LiveDrive.Services
             {
             }
             await ClearPendingRetryStatesAsync();
+            await DeleteTemporaryStateFilesAsync(TimeSpan.Zero);
             try
             {
                 await (await ApplicationData.Current.LocalFolder.GetFileAsync(BackgroundRunLockFileName)).DeleteAsync();
@@ -606,7 +625,7 @@ namespace LiveDrive.Services
             }
         }
 
-        private static async Task<IReadOnlyList<string>> LoadPathsAsync(
+        private async Task<IReadOnlyList<string>> LoadPathsAsync(
             string settingName, string fileName)
         {
             object value;
@@ -614,17 +633,133 @@ namespace LiveDrive.Services
                 ApplicationData.Current.LocalSettings.Values.TryGetValue(settingName, out value) &&
                 !string.IsNullOrEmpty(value as string))
             {
-                return JsonArray.Parse(value as string).Select(entry => entry.GetString()).ToList();
+                try
+                {
+                    return ParsePaths(value as string);
+                }
+                catch (Exception exception)
+                {
+                    ApplicationData.Current.LocalSettings.Values.Remove(settingName);
+                    await AppendDiagnosticAsync(
+                        "Discarded unreadable backup state", settingName + ": " + exception.Message);
+                }
+            }
+
+            var text = await ReadStateFileAsync(fileName);
+            if (text == null)
+            {
+                return new List<string>();
             }
 
             try
             {
+                return ParsePaths(text);
+            }
+            catch (Exception exception)
+            {
+                await DiscardCorruptStateFileAsync(fileName, exception);
+                return new List<string>();
+            }
+        }
+
+        private static List<string> ParsePaths(string json)
+        {
+            return JsonArray.Parse(json).Select(entry => entry.GetString()).ToList();
+        }
+
+        private static async Task<string> ReadStateFileAsync(string fileName)
+        {
+            try
+            {
                 var file = await ApplicationData.Current.LocalFolder.GetFileAsync(fileName);
-                return JsonArray.Parse(await FileIO.ReadTextAsync(file)).Select(entry => entry.GetString()).ToList();
+                return await FileIO.ReadTextAsync(file);
             }
             catch (FileNotFoundException)
             {
-                return new List<string>();
+                return null;
+            }
+        }
+
+        // Writes go to a uniquely named temporary file that then replaces the target in a single
+        // rename, so a background task suspended or killed mid-save cannot leave a truncated file.
+        private static async Task WriteStateFileAsync(string fileName, string contents)
+        {
+            var folder = ApplicationData.Current.LocalFolder;
+            var temporaryFile = await folder.CreateFileAsync(
+                fileName + "." + Guid.NewGuid().ToString("N") + TemporaryFileSuffix,
+                CreationCollisionOption.FailIfExists);
+            try
+            {
+                await FileIO.WriteTextAsync(temporaryFile, contents);
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        await temporaryFile.RenameAsync(fileName, NameCollisionOption.ReplaceExisting);
+                        return;
+                    }
+                    catch (Exception) when (attempt < MaximumReplaceAttempts)
+                    {
+                        // The target can be briefly open for reading by the app or background task.
+                        await Task.Delay(ReplaceRetryDelayMilliseconds);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    await temporaryFile.DeleteAsync();
+                }
+                catch (Exception)
+                {
+                }
+                throw;
+            }
+        }
+
+        private async Task DiscardCorruptStateFileAsync(string fileName, Exception exception)
+        {
+            try
+            {
+                await (await ApplicationData.Current.LocalFolder.GetFileAsync(fileName)).DeleteAsync();
+            }
+            catch (Exception)
+            {
+            }
+            try
+            {
+                await AppendDiagnosticAsync(
+                    "Discarded unreadable backup state", fileName + ": " + exception.Message);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static async Task DeleteTemporaryStateFilesAsync(TimeSpan minimumAge)
+        {
+            foreach (var file in await ApplicationData.Current.LocalFolder.GetFilesAsync())
+            {
+                if (!file.Name.StartsWith(StateFilePrefix, StringComparison.OrdinalIgnoreCase) ||
+                    !file.Name.EndsWith(TemporaryFileSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    // Skip recent files; another process may still be writing and renaming them.
+                    if (minimumAge > TimeSpan.Zero &&
+                        DateTimeOffset.Now - (await file.GetBasicPropertiesAsync()).DateModified < minimumAge)
+                    {
+                        continue;
+                    }
+                    await file.DeleteAsync();
+                }
+                catch (Exception)
+                {
+                }
             }
         }
 
