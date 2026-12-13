@@ -17,7 +17,8 @@ namespace LiveDrive.Services
     public interface IGraphClient
 #endif
     {
-        Task<IReadOnlyList<DriveItem>> GetChildrenAsync(string folderId);
+        Task<IReadOnlyList<DriveItem>> GetChildrenAsync(string folderId, bool includeThumbnails = false);
+        Task<DriveItem> GetItemAsync(string itemId);
         Task<bool> ItemExistsAsync(
             string parentId, string name, CancellationToken cancellationToken = default(CancellationToken));
         Task<long?> GetItemSizeAsync(
@@ -45,7 +46,8 @@ namespace LiveDrive.Services
         Task CopyAsync(DriveItem item, string destinationFolderId);
         Task MoveAsync(DriveItem item, string destinationFolderId);
         Task DeleteAsync(DriveItem item);
-        Task DownloadToAsync(DriveItem item, StorageFile destination);
+        Task DownloadToAsync(DriveItem item, StorageFile destination, IProgress<double> progress = null,
+            CancellationToken cancellationToken = default(CancellationToken));
         Task<string> CreateShareLinkAsync(DriveItem item);
     }
 }

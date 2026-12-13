@@ -47,6 +47,7 @@ namespace LiveDrive.Pages
                 _services.CameraUploadHistory.Clear();
                 await _services.CameraBackup.CancelBackgroundTransfersAsync();
                 await _services.CameraBackupState.ClearAsync();
+                await _services.OpenedFiles.ClearAsync();
                 AccountStatus.Text = "Signed in. Open Drive to browse your files.";
                 await UpdateStorageStatusAsync(true);
             }
@@ -65,6 +66,7 @@ namespace LiveDrive.Pages
             await _services.CameraBackupState.ClearAsync();
             _services.CameraBackupScheduler.Disable();
             _services.LiveTile.Clear();
+            await _services.OpenedFiles.ClearAsync();
             AccountStatus.Text = "Not signed in.";
             StorageStatus.Text = "OneDrive storage is available after you sign in.";
         }

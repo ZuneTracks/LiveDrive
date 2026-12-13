@@ -48,13 +48,13 @@ namespace LiveDrive.Helpers
             });
         }
 
-        private static string FormatDate(string value)
+        internal static string FormatDate(string value)
         {
             DateTimeOffset date;
             return DateTimeOffset.TryParse(value, out date) ? date.ToLocalTime().ToString("g") : value;
         }
 
-        private static string FormatLocation(string path)
+        internal static string FormatLocation(string path)
         {
             const string RootPrefix = "/drive/root:";
             return string.IsNullOrEmpty(path) ? "Unavailable" :

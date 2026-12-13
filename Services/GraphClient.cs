@@ -27,19 +27,47 @@ namespace LiveDrive.Services
         private const string GraphRoot = "https://graph.microsoft.com/v1.0";
         private readonly OAuthService _auth;
         private readonly HttpClient _http = new HttpClient();
+        private bool _childThumbnailsUnsupported;
 
         public GraphClient(OAuthService auth)
         {
             _auth = auth;
         }
 
-        public async Task<IReadOnlyList<DriveItem>> GetChildrenAsync(string folderId)
+        public async Task<IReadOnlyList<DriveItem>> GetChildrenAsync(string folderId, bool includeThumbnails = false)
+        {
+            if (includeThumbnails && !_childThumbnailsUnsupported)
+            {
+                try
+                {
+                    return await GetChildrenPagesAsync(folderId, true);
+                }
+                catch (InvalidOperationException exception)
+                    when (exception.Message.StartsWith("Graph request failed (400)", StringComparison.Ordinal))
+                {
+                    // Some drives reject thumbnail expansion on folder listings; fall back to icons only.
+                    _childThumbnailsUnsupported = true;
+                }
+            }
+
+            return await GetChildrenPagesAsync(folderId, false);
+        }
+
+        public async Task<DriveItem> GetItemAsync(string itemId)
+        {
+            return ReadItem(await GetJsonAsync("/me/drive/items/" + Uri.EscapeDataString(itemId) +
+                "?$select=id,name,folder,file,size,createdDateTime,lastModifiedDateTime,parentReference,webUrl,@microsoft.graph.downloadUrl"));
+        }
+
+        private async Task<IReadOnlyList<DriveItem>> GetChildrenPagesAsync(string folderId, bool includeThumbnails)
         {
             var path = string.IsNullOrEmpty(folderId)
                 ? "/me/drive/root/children"
                 : "/me/drive/items/" + Uri.EscapeDataString(folderId) + "/children";
             var nextLink = path +
-                "?$select=id,name,folder,file,size,createdDateTime,lastModifiedDateTime,parentReference,@microsoft.graph.downloadUrl&$orderby=name";
+                "?$select=id,name,folder,file,size,createdDateTime,lastModifiedDateTime,parentReference,webUrl,@microsoft.graph.downloadUrl" +
+                (includeThumbnails ? "&$expand=thumbnails" : string.Empty) +
+                "&$orderby=name";
             var items = new List<DriveItem>();
             var itemIds = new HashSet<string>(StringComparer.Ordinal);
             while (!string.IsNullOrEmpty(nextLink))
@@ -239,7 +267,7 @@ namespace LiveDrive.Services
             public async Task<IReadOnlyList<DriveItem>> SearchAsync(string query)
         {
             var escapedQuery = Uri.EscapeDataString(query.Replace("'", "''"));
-            var path = "/me/drive/root/search(q='" + escapedQuery + "')?$select=id,name,folder,file,size,createdDateTime,lastModifiedDateTime,parentReference,@microsoft.graph.downloadUrl";
+            var path = "/me/drive/root/search(q='" + escapedQuery + "')?$select=id,name,folder,file,size,            createdDateTime,lastModifiedDateTime,parentReference,webUrl,@microsoft.graph.downloadUrl";
             return ReadItems(await GetJsonAsync(path));
         }
 
@@ -535,15 +563,35 @@ namespace LiveDrive.Services
             }
         }
 
-        public async Task DownloadToAsync(DriveItem item, StorageFile destination)
+        public async Task DownloadToAsync(DriveItem item, StorageFile destination, IProgress<double> progress = null,
+            CancellationToken cancellationToken = default(CancellationToken))
         {
             using (var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get,
-                "/me/drive/items/" + Uri.EscapeDataString(item.Id) + "/content"), HttpCompletionOption.ResponseHeadersRead))
+                "/me/drive/items/" + Uri.EscapeDataString(item.Id) + "/content"), HttpCompletionOption.ResponseHeadersRead,
+                false, cancellationToken))
             using (var source = await response.Content.ReadAsStreamAsync())
             using (var destinationStream = await destination.OpenStreamForWriteAsync())
             {
                 destinationStream.SetLength(0);
-                await source.CopyToAsync(destinationStream);
+                var total = response.Content.Headers.ContentLength ?? item.Size;
+                var buffer = new byte[81920];
+                long written = 0;
+                var reportedPercent = -1;
+                int read;
+                while ((read = await source.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
+                {
+                    await destinationStream.WriteAsync(buffer, 0, read, cancellationToken);
+                    written += read;
+                    if (progress != null && total > 0)
+                    {
+                        var percent = (int)Math.Min(100, written * 100 / total);
+                        if (percent != reportedPercent)
+                        {
+                            reportedPercent = percent;
+                            progress.Report(percent / 100.0);
+                        }
+                    }
+                }
             }
         }
 
@@ -632,41 +680,46 @@ namespace LiveDrive.Services
 
             foreach (var value in values)
             {
-                var entry = value.GetObject();
-                var file = entry.GetNamedObject("file", null);
-                var photo = entry.GetNamedObject("photo", null);
-                var parentReference = entry.GetNamedObject("parentReference", null);
-                var thumbnailUrl = string.Empty;
-                var thumbnails = entry.GetNamedArray("thumbnails", null);
-                if (thumbnails != null && thumbnails.Count > 0)
-                {
-                    foreach (var thumbnail in thumbnails)
-                    {
-                        var medium = thumbnail.GetObject().GetNamedObject("medium", null);
-                        if (medium != null)
-                        {
-                            thumbnailUrl = medium.GetNamedString("url", string.Empty);
-                        }
-                        break;
-                    }
-                }
-                items.Add(new DriveItem
-                {
-                    Id = entry.GetNamedString("id"),
-                    Name = entry.GetNamedString("name", "Unnamed item"),
-                    IsFolder = entry.GetNamedObject("folder", null) != null,
-                    Size = (long)entry.GetNamedNumber("size", 0),
-                    Created = entry.GetNamedString("createdDateTime", string.Empty),
-                    LastModified = entry.GetNamedString("lastModifiedDateTime", string.Empty),
-                    OneDriveLocation = parentReference == null ? string.Empty : parentReference.GetNamedString("path", string.Empty),
-                    DownloadUrl = entry.GetNamedString("@microsoft.graph.downloadUrl", string.Empty),
-                    ThumbnailUrl = thumbnailUrl,
-                    MimeType = file == null ? string.Empty : file.GetNamedString("mimeType", string.Empty),
-                    DateTaken = photo == null ? string.Empty : photo.GetNamedString("takenDateTime", string.Empty),
-                    IsDeleted = entry.GetNamedObject("deleted", null) != null
-                });
+                items.Add(ReadItem(value.GetObject()));
             }
             return items;
+        }
+
+        private static DriveItem ReadItem(JsonObject entry)
+        {
+            var file = entry.GetNamedObject("file", null);
+            var photo = entry.GetNamedObject("photo", null);
+            var parentReference = entry.GetNamedObject("parentReference", null);
+            var thumbnailUrl = string.Empty;
+            var thumbnails = entry.GetNamedArray("thumbnails", null);
+            if (thumbnails != null && thumbnails.Count > 0)
+            {
+                foreach (var thumbnail in thumbnails)
+                {
+                    var medium = thumbnail.GetObject().GetNamedObject("medium", null);
+                    if (medium != null)
+                    {
+                        thumbnailUrl = medium.GetNamedString("url", string.Empty);
+                    }
+                    break;
+                }
+            }
+            return new DriveItem
+            {
+                Id = entry.GetNamedString("id"),
+                Name = entry.GetNamedString("name", "Unnamed item"),
+                IsFolder = entry.GetNamedObject("folder", null) != null,
+                Size = (long)entry.GetNamedNumber("size", 0),
+                Created = entry.GetNamedString("createdDateTime", string.Empty),
+                LastModified = entry.GetNamedString("lastModifiedDateTime", string.Empty),
+                OneDriveLocation = parentReference == null ? string.Empty : parentReference.GetNamedString("path", string.Empty),
+                DownloadUrl = entry.GetNamedString("@microsoft.graph.downloadUrl", string.Empty),
+                WebUrl = entry.GetNamedString("webUrl", string.Empty),
+                ThumbnailUrl = thumbnailUrl,
+                MimeType = file == null ? string.Empty : file.GetNamedString("mimeType", string.Empty),
+                DateTaken = photo == null ? string.Empty : photo.GetNamedString("takenDateTime", string.Empty),
+                IsDeleted = entry.GetNamedObject("deleted", null) != null
+            };
         }
 
         private static string GetAppFolderFilePath(string fileName)

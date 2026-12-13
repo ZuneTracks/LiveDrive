@@ -16,6 +16,7 @@ namespace LiveDrive.Models
         public string LastModified { get; set; }
         public string OneDriveLocation { get; set; }
         public string DownloadUrl { get; set; }
+        public string WebUrl { get; set; }
         private string _thumbnailUrl;
 
         public string ThumbnailUrl

@@ -1,14 +1,14 @@
 using System;
-using Windows.UI.Xaml.Controls;
+using LiveDrive.Models;
 using Windows.UI.Xaml.Data;
 
 namespace LiveDrive.Helpers
 {
-    public sealed class BooleanToSymbolConverter : IValueConverter
+    public sealed class FileGlyphConverter : IValueConverter
     {
         public object Convert(object value, Type targetType, object parameter, string language)
         {
-            return value is bool && (bool)value ? Symbol.Folder : Symbol.Document;
+            return FileTypes.GetGlyph(value as DriveItem);
         }
 
         public object ConvertBack(object value, Type targetType, object parameter, string language)

@@ -127,12 +127,15 @@
     <Compile Include="MainPage.xaml.cs">
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
-    <Compile Include="Helpers\BooleanToSymbolConverter.cs" />
     <Compile Include="Helpers\DelegateProgress.cs" />
+    <Compile Include="Helpers\FileActions.cs" />
+    <Compile Include="Helpers\FileGlyphConverter.cs" />
     <Compile Include="Helpers\FileInfoDialog.cs" />
+    <Compile Include="Helpers\FileTypes.cs" />
     <Compile Include="Helpers\OneDriveFolderPicker.cs" />
     <Compile Include="Helpers\PageFeedback.cs" />
     <Compile Include="Helpers\ThumbnailImage.cs" />
+    <Compile Include="Helpers\TransferProgressPanel.cs" />
     <Compile Include="Models\AuthToken.cs" />
     <Compile Include="Models\BackupItem.cs" />
     <Compile Include="Models\CameraBackupRetryState.cs" />
@@ -158,6 +161,9 @@
     </Compile>
     <Compile Include="Pages\DrivePage.xaml.cs">
       <DependentUpon>DrivePage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="Pages\FilePreviewPage.xaml.cs">
+      <DependentUpon>FilePreviewPage.xaml</DependentUpon>
     </Compile>
     <Compile Include="Pages\PhotosPage.xaml.cs">
       <DependentUpon>PhotosPage.xaml</DependentUpon>
@@ -191,6 +197,7 @@
     <Compile Include="Services\IGraphClient.cs" />
     <Compile Include="Services\ITokenStore.cs" />
     <Compile Include="Services\OAuthService.cs" />
+    <Compile Include="Services\OpenedFileCache.cs" />
     <Compile Include="Services\PasswordVaultTokenStore.cs" />
     <Compile Include="Services\PhotoAlbumService.cs" />
     <Compile Include="Services\PhotoIndexDiagnostics.cs" />
@@ -212,6 +219,10 @@
       <SubType>Designer</SubType>
     </Page>
     <Page Include="Pages\DrivePage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="Pages\FilePreviewPage.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
