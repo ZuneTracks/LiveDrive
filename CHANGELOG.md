@@ -82,6 +82,9 @@ All notable user-facing changes are documented here.
 
 ### Fixes
 
+- Opening a photo from Files no longer fails with "The system cannot find the file
+  specified" (0x80070002); overlapping loads of the same photo no longer delete each
+  other's offline copy.
 - Camera Backup no longer shows "Invalid JSON string" and stops uploading after Windows
   ends a background check mid-save. Backup state is now saved atomically, and an
   unreadable state file is discarded (noted in Backup diagnostics) instead of blocking
