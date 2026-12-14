@@ -19,6 +19,8 @@ namespace LiveDrive.Pages
         private IReadOnlyList<DriveItem> _items = new List<DriveItem>();
         private int _loadVersion;
         private CancellationTokenSource _loadCancellation;
+        private bool _isInitializing;
+        private DriveItem _loadingItem;
 
         public PhotoViewerPage()
         {
@@ -38,8 +40,11 @@ namespace LiveDrive.Pages
 
             SystemNavigationManager.GetForCurrentView().BackRequested += OnBackRequested;
             _items = request.Items;
+            // Attaching the list and choosing the starting photo both raise SelectionChanged; load once afterwards.
+            _isInitializing = true;
             PhotoFlipView.ItemsSource = _items;
             PhotoFlipView.SelectedIndex = Math.Max(0, Math.Min(request.SelectedIndex, _items.Count - 1));
+            _isInitializing = false;
             await LoadSelectedPhotoAsync();
         }
 
@@ -71,6 +76,10 @@ namespace LiveDrive.Pages
 
         private async void PhotoFlipView_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
+            if (_isInitializing || ReferenceEquals(PhotoFlipView.SelectedItem, _loadingItem))
+            {
+                return;
+            }
             await LoadSelectedPhotoAsync();
         }
 
@@ -82,6 +91,7 @@ namespace LiveDrive.Pages
                 return;
             }
 
+            _loadingItem = item;
             var loadVersion = ++_loadVersion;
             _loadCancellation?.Cancel();
             var cancellation = new CancellationTokenSource();
