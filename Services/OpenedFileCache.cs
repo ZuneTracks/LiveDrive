@@ -23,6 +23,8 @@ namespace LiveDrive.Services
         private const string TemporaryOpenFolderName = "Open";
         private static readonly TimeSpan TemporaryOpenFileLifetime = TimeSpan.FromDays(1);
         private readonly SemaphoreSlim _lock = new SemaphoreSlim(1);
+        // Folders with a download still in progress; only read or changed while holding _lock.
+        private readonly HashSet<string> _activeFolders = new HashSet<string>(StringComparer.Ordinal);
 
         public async Task<StorageFile> TryGetCachedFileAsync(DriveItem item)
         {
@@ -72,36 +74,58 @@ namespace LiveDrive.Services
                 return await DownloadTemporaryFileAsync(item, graph, fileName, progress, cancellationToken);
             }
 
-            var folderName = GetEntryFolderName(item.Id);
-            var cacheFolder = await GetCacheFolderAsync();
-            StorageFolder entryFolder;
+            // Every download gets its own folder so overlapping or cancelled downloads of the same item
+            // (for example, quickly swiping between photos) can never delete each other's files.
+            var itemPrefix = GetEntryFolderPrefix(item.Id);
+            var folderName = itemPrefix + Guid.NewGuid().ToString("N").Substring(0, 8);
+            await SetFolderActiveAsync(folderName, true);
+            StorageFolder cacheFolder;
+            StorageFile partial;
             try
             {
-                entryFolder = await cacheFolder.CreateFolderAsync(folderName, CreationCollisionOption.ReplaceExisting);
-            }
-            catch (Exception)
-            {
-                // An older copy may still be open in another app; use a one-off copy instead.
-                return await DownloadTemporaryFileAsync(item, graph, fileName, progress, cancellationToken);
-            }
-
-            var partial = await entryFolder.CreateFileAsync(fileName + ".partial", CreationCollisionOption.ReplaceExisting);
-            try
-            {
-                await graph.DownloadToAsync(item, partial, progress, cancellationToken);
-                await partial.RenameAsync(fileName, NameCollisionOption.ReplaceExisting);
+                cacheFolder = await GetCacheFolderAsync();
+                var entryFolder = await cacheFolder.CreateFolderAsync(folderName, CreationCollisionOption.FailIfExists);
+                try
+                {
+                    partial = await entryFolder.CreateFileAsync(fileName + ".partial", CreationCollisionOption.ReplaceExisting);
+                    await graph.DownloadToAsync(item, partial, progress, cancellationToken);
+                    await partial.RenameAsync(fileName, NameCollisionOption.ReplaceExisting);
+                }
+                catch
+                {
+                    await TryDeleteAsync(entryFolder);
+                    throw;
+                }
             }
             catch
             {
-                await TryDeleteAsync(entryFolder);
+                await SetFolderActiveAsync(folderName, false);
                 throw;
             }
 
             await _lock.WaitAsync();
             try
             {
-                var entries = await LoadIndexAsync(cacheFolder, folderName);
-                entries.RemoveAll(entry => entry.ItemId == item.Id);
+                var entries = await LoadIndexAsync(cacheFolder);
+                foreach (var replaced in entries.Where(entry => entry.ItemId == item.Id).ToList())
+                {
+                    entries.Remove(replaced);
+                    if (!_activeFolders.Contains(replaced.FolderName))
+                    {
+                        await DeleteEntryFolderAsync(cacheFolder, replaced);
+                    }
+                }
+                // Older copies of this item (including ones a previous attempt could not delete because
+                // they were open elsewhere) are removed now; anything still locked is retried next time.
+                // Downloads of the same item that are still running are left alone.
+                foreach (var older in await cacheFolder.GetFoldersAsync())
+                {
+                    if (older.Name != folderName && older.Name.StartsWith(itemPrefix, StringComparison.Ordinal) &&
+                        !_activeFolders.Contains(older.Name))
+                    {
+                        await TryDeleteAsync(older);
+                    }
+                }
                 var added = new CacheEntry
                 {
                     ItemId = item.Id,
@@ -126,10 +150,31 @@ namespace LiveDrive.Services
             }
             finally
             {
+                _activeFolders.Remove(folderName);
                 _lock.Release();
             }
 
             return partial;
+        }
+
+        private async Task SetFolderActiveAsync(string folderName, bool active)
+        {
+            await _lock.WaitAsync();
+            try
+            {
+                if (active)
+                {
+                    _activeFolders.Add(folderName);
+                }
+                else
+                {
+                    _activeFolders.Remove(folderName);
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
         }
 
         public async Task ClearAsync()
@@ -235,14 +280,14 @@ namespace LiveDrive.Services
                 CacheFolderName, CreationCollisionOption.OpenIfExists);
         }
 
-        private static string GetEntryFolderName(string itemId)
+        private static string GetEntryFolderPrefix(string itemId)
         {
             var hash = HashAlgorithmProvider.OpenAlgorithm(HashAlgorithmNames.Sha256)
                 .HashData(CryptographicBuffer.ConvertStringToBinary(itemId ?? string.Empty, BinaryStringEncoding.Utf8));
-            return CryptographicBuffer.EncodeToHexString(hash).Substring(0, 24);
+            return CryptographicBuffer.EncodeToHexString(hash).Substring(0, 24) + "-";
         }
 
-        private static async Task<List<CacheEntry>> LoadIndexAsync(StorageFolder cacheFolder, string keepFolderName = null)
+        private async Task<List<CacheEntry>> LoadIndexAsync(StorageFolder cacheFolder)
         {
             var entries = new List<CacheEntry>();
             var file = await cacheFolder.TryGetItemAsync(IndexFileName) as StorageFile;
@@ -273,7 +318,7 @@ namespace LiveDrive.Services
                 entries.Clear();
                 foreach (var item in await cacheFolder.GetItemsAsync())
                 {
-                    if (item.Name != keepFolderName)
+                    if (!_activeFolders.Contains(item.Name))
                     {
                         await TryDeleteAsync(item);
                     }
