@@ -4,6 +4,8 @@ All notable user-facing changes are documented here.
 
 ## Unreleased
 
+## 2.1.1.0 - 2026-12-13
+
 ### Improvements
 
 - Tapping a file in Files now opens a preview page instead of going straight to the
